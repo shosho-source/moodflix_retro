@@ -34,7 +34,8 @@ async function runSync() {
   while (addedCount < LIMIT && page <= 500) {
     console.log(`Fetching popular movies page ${page}...`);
     try {
-      const data = await fetchTMDBWithRetry(`https://api.themoviedb.org/3/movie/popular?api_key=${TMDB_API_KEY}&page=${page}&language=en-US`);
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const data: any = await fetchTMDBWithRetry(`https://api.themoviedb.org/3/movie/popular?api_key=${TMDB_API_KEY}&page=${page}&language=en-US`);
       const movies = data.results;
       
       if (!movies || movies.length === 0) break;
@@ -61,7 +62,8 @@ async function runSync() {
           }
 
           // Fetch detailed info (credits + details for genres)
-          const detail = await fetchTMDBWithRetry(`https://api.themoviedb.org/3/movie/${movie.id}?api_key=${TMDB_API_KEY}&append_to_response=credits`);
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          const detail: any = await fetchTMDBWithRetry(`https://api.themoviedb.org/3/movie/${movie.id}?api_key=${TMDB_API_KEY}&append_to_response=credits`);
           
           const genres = detail.genres?.map((g: { name: string }) => g.name) || [];
           const director = detail.credits?.crew?.find((c: { job: string; name: string }) => c.job === 'Director')?.name || 'Unknown';
