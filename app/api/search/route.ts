@@ -94,7 +94,8 @@ async function formatAndPrefetchMovie(m: DBRecord, isTV: boolean = false) {
   
   let rating = null;
   
-  let data = null;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  let data: any = null;
   try {
     const endpoint = isTV ? 'tv' : 'movie';
     const append = isTV 
@@ -227,9 +228,9 @@ export async function GET(request: NextRequest) {
     // We trigger this if local DB has fewer than 10 matches, to ensure we 'top up' with global hits.
     if (results.length < 10) {
       try {
-        const res = await fetch(`https://api.themoviedb.org/3/search/movie?api_key=${TMDB_API_KEY}&query=${encodeURIComponent(query)}&include_adult=false`);
+        const res = await fetch(`https://api.themoviedb.org/3/search/multi?api_key=${TMDB_API_KEY}&query=${encodeURIComponent(query)}&include_adult=false`);
         const tmdbData = res.ok ? await res.json() : null;
-        let tmdbResults = tmdbData ? (tmdbData.results || []).filter((m: { poster_path: string | null; overview: string; vote_count: number }) => m.poster_path && m.overview && m.vote_count > 5) : [];
+        let tmdbResults = tmdbData ? (tmdbData.results || []).filter((m: { media_type?: string; poster_path?: string; overview?: string; vote_count?: number }) => m.media_type !== 'person' && m.poster_path && m.overview && (m.vote_count || 0) > 5) : [];
         
         // Ultra-Smart AI Typo Recovery for TMDB
         if (tmdbResults.length === 0) {
@@ -241,10 +242,10 @@ export async function GET(request: NextRequest) {
              
              if (correctedQuery && correctedQuery !== "UNKNOWN" && correctedQuery.toLowerCase() !== query.toLowerCase()) {
                  console.log(`AI corrected typo from "${query}" to "${correctedQuery}"`);
-                 const retryRes = await fetch(`https://api.themoviedb.org/3/search/movie?api_key=${TMDB_API_KEY}&query=${encodeURIComponent(correctedQuery)}&include_adult=false`);
+                 const retryRes = await fetch(`https://api.themoviedb.org/3/search/multi?api_key=${TMDB_API_KEY}&query=${encodeURIComponent(correctedQuery)}&include_adult=false`);
                  if (retryRes.ok) {
                     const retryData = await retryRes.json();
-                    tmdbResults = (retryData.results || []).filter((m: { poster_path: string | null; overview: string; vote_count: number }) => m.poster_path && m.overview && m.vote_count > 5);
+                    tmdbResults = (retryData.results || []).filter((m: { media_type?: string; poster_path?: string; overview?: string; vote_count?: number }) => m.media_type !== 'person' && m.poster_path && m.overview && (m.vote_count || 0) > 5);
                  }
              }
            } catch (aiErr) {
@@ -256,19 +257,21 @@ export async function GET(request: NextRequest) {
         
         for (const tmdbMovie of tmdbResults) {
           if (!results.find(r => Number(r.id) === tmdbMovie.id)) {
+            const isTV = tmdbMovie.media_type === 'tv';
             results.push({
               id: tmdbMovie.id,
-              title: tmdbMovie.title,
+              title: tmdbMovie.title || tmdbMovie.name,
               overview: tmdbMovie.overview,
               poster_path: tmdbMovie.poster_path,
-              release_year: tmdbMovie.release_date ? parseInt(tmdbMovie.release_date.split('-')[0]) : null,
+              release_year: tmdbMovie.release_date ? parseInt(tmdbMovie.release_date.split('-')[0]) : (tmdbMovie.first_air_date ? parseInt(tmdbMovie.first_air_date.split('-')[0]) : null),
               vote_average: tmdbMovie.vote_average,
               genres: [],
-              source: "tmdb"
+              source: "tmdb",
+              mediaType: isTV ? "tv" : "movie"
             });
             
             // Auto-ingest new TMDB hits into local Supabase vector DB silently
-            enrichAndSaveFromTMDB(tmdbMovie); 
+            if (!isTV) enrichAndSaveFromTMDB(tmdbMovie); 
           }
         }
       } catch (err) {
@@ -277,7 +280,7 @@ export async function GET(request: NextRequest) {
     }
 
     // Adapt to frontend movie interface expectations and prefetch details
-    const formattedResults = await Promise.all(results.map(m => formatAndPrefetchMovie(m)));
+    const formattedResults = await Promise.all(results.map(m => formatAndPrefetchMovie(m, m.mediaType === "tv")));
 
     return Response.json({ results: formattedResults });
   } catch (error) {
@@ -375,7 +378,23 @@ export async function POST(request: NextRequest) {
       const selectedGenres = body.genres.map((g: string) => g.toLowerCase());
       filteredMovies = filteredMovies.filter((m: DBRecord) => {
         if (!m.genres || m.genres.length === 0) return false;
-        return selectedGenres.some((sg: string) => m.genres!.some((mg: string) => mg.toLowerCase().includes(sg)));
+        
+        return selectedGenres.some((sg: string) => {
+          if (sg === "romantic comedy") {
+            const hasRomance = m.genres!.some(mg => mg.toLowerCase() === "romance");
+            const hasComedy = m.genres!.some(mg => mg.toLowerCase() === "comedy");
+            return isTV ? hasComedy : (hasRomance && hasComedy);
+          }
+          if (sg === "biography") {
+             return m.genres!.some(mg => mg.toLowerCase() === "history" || mg.toLowerCase() === "documentary");
+          }
+          if (isTV) {
+             if (sg === "horror" || sg === "thriller") return m.genres!.some(mg => mg.toLowerCase() === "mystery" || mg.toLowerCase() === "crime");
+             if (sg === "action" || sg === "adventure") return m.genres!.some(mg => mg.toLowerCase().includes("action & adventure") || mg.toLowerCase().includes("action") || mg.toLowerCase().includes("adventure"));
+             if (sg === "science fiction" || sg === "fantasy") return m.genres!.some(mg => mg.toLowerCase().includes("sci-fi & fantasy") || mg.toLowerCase().includes("science fiction") || mg.toLowerCase().includes("fantasy"));
+          }
+          return m.genres!.some((mg: string) => mg.toLowerCase().includes(sg));
+        });
       });
     }
     
@@ -480,16 +499,26 @@ export async function POST(request: NextRequest) {
             "action": "28", "adventure": "12", "animation": "16", "comedy": "35", "crime": "80",
             "documentary": "99", "drama": "18", "family": "10751", "fantasy": "14", "history": "36",
             "horror": "27", "music": "10402", "mystery": "9648", "romance": "10749", "science fiction": "878",
-            "thriller": "53", "war": "10752", "western": "37"
+            "thriller": "53", "war": "10752", "western": "37",
+            "romantic comedy": "35,10749", "biography": "36|99"
           };
-          const tmdbGenreIds = body.genres.map((g: string) => REVERSE_GENRE_MAP[g.toLowerCase()]).filter(Boolean);
+          const TV_REVERSE_GENRE_MAP: Record<string, string> = {
+            "action": "10759", "adventure": "10759", "animation": "16", "comedy": "35", "crime": "80",
+            "documentary": "99", "drama": "18", "family": "10751", "fantasy": "10765", "history": "99",
+            "mystery": "9648", "romance": "18", "romantic comedy": "35", "science fiction": "10765",
+            "thriller": "9648|80", "horror": "9648", "war": "10768", "western": "37", "biography": "99"
+          };
+          
+          const mapToUse = isTV ? TV_REVERSE_GENRE_MAP : REVERSE_GENRE_MAP;
+          const tmdbGenreIds = body.genres.map((g: string) => mapToUse[g.toLowerCase()]).filter(Boolean);
           if (tmdbGenreIds.length > 0) {
             params.set("with_genres", tmdbGenreIds.join(","));
           }
         }
 
         const tmdbUrl = `https://api.themoviedb.org/3/discover/${isTV ? 'tv' : 'movie'}?${params.toString()}`;
-        const tmdbData = await fetchTMDBWithRetry(tmdbUrl);
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const tmdbData: any = await fetchTMDBWithRetry(tmdbUrl);
           for (const tm of (tmdbData.results || []).filter((tm: { poster_path: string | null }) => tm.poster_path)) {
             if (filteredMovies.length >= 15) break;
             if (!filteredMovies.find(m => m.id === tm.id)) {

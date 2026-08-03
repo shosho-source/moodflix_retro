@@ -20,6 +20,15 @@ const TMDB_GENRE_MAP: Record<number, string> = {
   53: "Thriller",
   10752: "War",
   37: "Western",
+  // TV specific genres
+  10759: "Action & Adventure",
+  10762: "Kids",
+  10763: "News",
+  10764: "Reality",
+  10765: "Sci-Fi & Fantasy",
+  10766: "Soap",
+  10767: "Talk",
+  10768: "War & Politics",
 };
 
 // ─── Mood inference from TMDB genres ─────────────────────────────
@@ -42,6 +51,15 @@ const GENRE_TO_MOODS: Record<number, Mood[]> = {
   10752: ["sad", "neutral"],   // War
   37: ["neutral"],             // Western
   99: ["neutral"],             // Documentary
+  // TV specific genres
+  10759: ["neutral", "happy"], // Action & Adventure
+  10762: ["happy"],            // Kids
+  10763: ["neutral"],          // News
+  10764: ["happy", "neutral"], // Reality
+  10765: ["neutral"],          // Sci-Fi & Fantasy
+  10766: ["sad", "neutral"],   // Soap
+  10767: ["neutral"],          // Talk
+  10768: ["sad", "neutral"],   // War & Politics
 };
 
 // ─── Occasion inference from TMDB genres ─────────────────────────
@@ -64,6 +82,15 @@ const GENRE_TO_OCCASIONS: Record<number, Occasion[]> = {
   10752: ["solo"],                    // War
   37: ["friends", "solo"],            // Western
   99: ["solo", "friends"],            // Documentary
+  // TV specific genres
+  10759: ["friends", "solo"],         // Action & Adventure
+  10762: ["family"],                  // Kids
+  10763: ["solo"],                    // News
+  10764: ["friends", "solo"],         // Reality
+  10765: ["solo", "friends"],         // Sci-Fi & Fantasy
+  10766: ["solo", "partner"],         // Soap
+  10767: ["solo", "friends"],         // Talk
+  10768: ["solo"],                    // War & Politics
 };
 
 // ─── Category inference from TMDB genre combos + keywords ────────
@@ -176,7 +203,7 @@ async function tmdbFetch<T>(path: string, params: Record<string, string> = {}): 
   return fetchTMDBWithRetry(url.toString()) as Promise<T>;
 }
 
-export async function fetchTMDBWithRetry(url: string, retries = 3): Promise<any> {
+export async function fetchTMDBWithRetry<T = unknown>(url: string, retries = 3): Promise<T> {
   const delay = (ms: number) => new Promise(res => setTimeout(res, ms));
   for (let i = 0; i < retries; i++) {
     try {
@@ -195,6 +222,7 @@ export async function fetchTMDBWithRetry(url: string, retries = 3): Promise<any>
       await delay(600 * (i + 1));
     }
   }
+  throw new Error("Failed after retries");
 }
 
 // ─── Fetch discover pages ────────────────────────────────────────
@@ -395,6 +423,8 @@ function hueFromGenres(genreIds: number[]): number {
     28: 8, 12: 25, 16: 48, 35: 45, 80: 0, 18: 220,
     10751: 130, 14: 280, 36: 40, 27: 330, 10749: 340,
     878: 200, 53: 15, 10752: 100, 37: 30, 99: 210, 9648: 300,
+    10759: 8, 10762: 130, 10763: 210, 10764: 45, 10765: 200, 
+    10766: 220, 10767: 210, 10768: 100,
   };
   for (const gid of genreIds) {
     if (genreHues[gid] !== undefined) return genreHues[gid];
