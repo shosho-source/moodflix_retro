@@ -225,26 +225,27 @@ export async function GET(request: NextRequest) {
     }
     
     // Tier 2: TMDB Live Fallback (For uncatalogued/new movies)
-    // We trigger this if local DB has fewer than 10 matches, to ensure we 'top up' with global hits.
-    if (results.length < 10) {
+    // We trigger this if local DB has fewer than 10 matches, OR if there's no exact match in the semantic results.
+    const hasExactMatch = results.some(m => (m.title || "").toLowerCase().includes(query.toLowerCase()));
+    if (results.length < 10 || !hasExactMatch) {
       try {
-        const res = await fetch(`https://api.themoviedb.org/3/search/multi?api_key=${TMDB_API_KEY}&query=${encodeURIComponent(query)}&include_adult=false`);
-        const tmdbData = res.ok ? await res.json() : null;
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const tmdbData: any = await fetchTMDBWithRetry(`https://api.themoviedb.org/3/search/multi?api_key=${TMDB_API_KEY}&query=${encodeURIComponent(query)}&include_adult=false`).catch(() => null);
         let tmdbResults = tmdbData ? (tmdbData.results || []).filter((m: { media_type?: string; poster_path?: string; overview?: string; vote_count?: number }) => m.media_type !== 'person' && m.poster_path && m.overview && (m.vote_count || 0) > 5) : [];
         
         // Ultra-Smart AI Typo Recovery for TMDB
         if (tmdbResults.length === 0) {
            try {
-             const chatModel = genAI.getGenerativeModel({ model: "gemini-1.5-flash" });
+             const chatModel = genAI.getGenerativeModel({ model: "gemini-pro" });
              const prompt = `A user searched for a movie using the query: "${query}". They might have made a typo. If it's a very clear typo of a well-known movie, reply with ONLY the exact movie title. If it is NOT a clear typo, or you are unsure, or it's just a random word, reply with "UNKNOWN".`;
              const result = await chatModel.generateContent(prompt);
              const correctedQuery = result.response.text().trim().replace(/['"]/g, '');
              
              if (correctedQuery && correctedQuery !== "UNKNOWN" && correctedQuery.toLowerCase() !== query.toLowerCase()) {
                  console.log(`AI corrected typo from "${query}" to "${correctedQuery}"`);
-                 const retryRes = await fetch(`https://api.themoviedb.org/3/search/multi?api_key=${TMDB_API_KEY}&query=${encodeURIComponent(correctedQuery)}&include_adult=false`);
-                 if (retryRes.ok) {
-                    const retryData = await retryRes.json();
+                 // eslint-disable-next-line @typescript-eslint/no-explicit-any
+                 const retryData: any = await fetchTMDBWithRetry(`https://api.themoviedb.org/3/search/multi?api_key=${TMDB_API_KEY}&query=${encodeURIComponent(correctedQuery)}&include_adult=false`).catch(() => null);
+                 if (retryData) {
                     tmdbResults = (retryData.results || []).filter((m: { media_type?: string; poster_path?: string; overview?: string; vote_count?: number }) => m.media_type !== 'person' && m.poster_path && m.overview && (m.vote_count || 0) > 5);
                  }
              }
@@ -278,6 +279,14 @@ export async function GET(request: NextRequest) {
         console.error("TMDB search fallback failed:", err);
       }
     }
+
+    // Boost exact matches to the top
+    const q = query.toLowerCase();
+    results.sort((a, b) => {
+      const aExact = (a.title || "").toLowerCase().includes(q) ? 1 : 0;
+      const bExact = (b.title || "").toLowerCase().includes(q) ? 1 : 0;
+      return bExact - aExact;
+    });
 
     // Adapt to frontend movie interface expectations and prefetch details
     const formattedResults = await Promise.all(results.map(m => formatAndPrefetchMovie(m, m.mediaType === "tv")));

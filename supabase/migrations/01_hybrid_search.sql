@@ -35,7 +35,7 @@ BEGIN
     -- 3. Popularity boost (log of vote count)
     (
       GREATEST(similarity(movies.title, query_text), similarity(movies.director, query_text)) * 1.5 + 
-      (CASE WHEN query_embedding IS NOT NULL THEN (1 - (movies.embedding <=> query_embedding)) * 1.0 ELSE 0 END) +
+      (CASE WHEN query_embedding IS NOT NULL AND movies.embedding IS NOT NULL THEN (1 - (movies.embedding <=> query_embedding)) * 1.0 ELSE 0 END) +
       (log(GREATEST(movies.vote_count, 1)) * 0.1)
     )::float AS similarity_score
   FROM movies
