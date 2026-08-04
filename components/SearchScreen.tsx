@@ -2,7 +2,8 @@
 
 import { useState, useEffect, useCallback, useRef } from "react";
 
-import Link from "next/link";
+
+import { useRouter } from "next/navigation";
 import { motion, AnimatePresence } from "framer-motion";
 import { Movie } from "@/lib/types";
 import MovieResult from "./MovieResult";
@@ -11,6 +12,7 @@ import PosterCard from "./PosterCard";
 type SearchStage = "search" | "detail";
 
 export default function SearchScreen() {
+  const router = useRouter();
   const [stage, setStage] = useState<SearchStage>("search");
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<Movie[]>([]);
@@ -86,13 +88,12 @@ export default function SearchScreen() {
               <div className="brutalist-box brutalist-shadow p-6 sm:p-10 w-full" >
                 {/* Header with back link */}
                 <div className="flex items-center gap-3 mb-6">
-                  <Link
-                    href="/"
+                  <button
+                    onClick={() => router.back()}
                     className="flex items-center justify-center w-10 h-10 rounded-full transition-colors"
-                    
                   >
                     <span className="material-symbols-outlined text-[22px]">arrow_back</span>
-                  </Link>
+                  </button>
                   <h1 className="font-display text-2xl sm:text-3xl tracking-tight" >
                     Search Movies
                   </h1>

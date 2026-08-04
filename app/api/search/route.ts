@@ -15,8 +15,9 @@ const genAI = new GoogleGenerativeAI(GEMINI_API_KEY);
 // Fallback background TMDB enrichment helper
 async function enrichAndSaveFromTMDB(tmdbMovie: { id: number; title: string; overview: string; poster_path: string | null; vote_average: number; vote_count: number; release_date?: string }) {
   try {
-    const res = await fetch(`https://api.themoviedb.org/3/movie/${tmdbMovie.id}?api_key=${TMDB_API_KEY}&append_to_response=credits`);
-    const detail = await res.json();
+    console.log(`\n[Background Ingestion] Started TMDB enrichment for: "${tmdbMovie.title || 'Unknown'}" (ID: ${tmdbMovie.id})`);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const detail: any = await fetchTMDBWithRetry(`https://api.themoviedb.org/3/movie/${tmdbMovie.id}?api_key=${TMDB_API_KEY}&append_to_response=credits`);
     
     const genres = detail.genres?.map((g: { name: string }) => g.name) || [];
     const director = detail.credits?.crew?.find((c: { job: string; name: string }) => c.job === 'Director')?.name || 'Unknown';
@@ -45,8 +46,9 @@ async function enrichAndSaveFromTMDB(tmdbMovie: { id: number; title: string; ove
       vote_count: detail.vote_count,
       embedding: vector
     });
+    console.log(`[Background Ingestion] Successfully upserted "${detail.title}" into local database.`);
   } catch (error) {
-    console.error("Background auto-expansion failed entirely:", error);
+    console.error("[Background Ingestion] Auto-expansion failed entirely:", error);
   }
 }
 
@@ -179,6 +181,10 @@ export async function GET(request: NextRequest) {
     return Response.json({ results: [] });
   }
 
+  console.log(`\n=================================================`);
+  console.log(`[Search API] Received query: "${query}"`);
+  console.log(`=================================================`);
+
   try {
     const results: DBRecord[] = [];
     
@@ -188,6 +194,7 @@ export async function GET(request: NextRequest) {
     
     // Protect Gemini quota: only vectorize conceptual queries (>= 3 words)
     if (words >= 3) {
+      console.log(`[Search API] Query has >= 3 words, attempting AI vectorization...`);
       try {
         const model = genAI.getGenerativeModel({ model: "gemini-embedding-001" });
         const embedResult = await model.embedContent(query);
@@ -204,30 +211,52 @@ export async function GET(request: NextRequest) {
     });
     
     if (error) {
-      console.error("Hybrid RPC failed (Make sure you ran the 01_hybrid_search.sql script in Supabase!):", error);
+      console.error("[Search API] Hybrid RPC failed (Make sure you ran the 01_hybrid_search.sql script in Supabase!):", error);
     } else if (localMovies && localMovies.length > 0) {
+      console.log(`[Search API] Found ${localMovies.length} initial local matches.`);
       // If we didn't vectorize (short query), the SQL RPC falls back to trigram similarity > 0.15. 
       // This is WAY too low for 1-2 word queries and returns garbage matches (e.g. "John Wick" for "WILD").
       // We must strictly filter these local results in memory.
-      const q = query.toLowerCase();
+      const sanitize = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, "");
+      const sanitizedQ = sanitize(query);
+      
       const filteredLocal = queryVector === null 
         ? localMovies.filter((m: DBRecord) => {
-            const t = (m.title || "").toLowerCase();
-            const d = (typeof m.director === 'string' ? m.director : "").toLowerCase();
+            const t = sanitize(m.title || "");
+            const d = sanitize(typeof m.director === 'string' ? m.director : "");
             // We do NOT use similarity_score here because the SQL RPC bloats it with vote_count.
             // Strict substring match ensures we don't get 'Iron Man' for 'MANIPULATE'.
             // If they made a typo, they will fail this and hit TMDB's superior search API fallback!
-            return t.includes(q) || d.includes(q);
+            return t.includes(sanitizedQ) || d.includes(sanitizedQ);
           })
         : localMovies;
         
       results.push(...filteredLocal);
+      console.log(`[Search API] Strict filtering yielded ${filteredLocal.length} local matches.`);
+
+      // Background check: backfill vector embeddings for any local matches that are missing them
+      filteredLocal.forEach((m: DBRecord) => {
+        (async () => {
+          try {
+            const { data } = await supabase.from('movies').select('embedding').eq('id', m.id).single();
+            if (data && data.embedding === null) {
+              console.log(`[Background Check] Missing embedding detected for local match: "${m.title}". Backfilling...`);
+              // eslint-disable-next-line @typescript-eslint/no-explicit-any
+              enrichAndSaveFromTMDB({ id: m.id } as any);
+            }
+          } catch (err: unknown) {
+            console.error("Error checking embedding status:", err);
+          }
+        })();
+      });
     }
     
     // Tier 2: TMDB Live Fallback (For uncatalogued/new movies)
     // We trigger this if local DB has fewer than 10 matches, OR if there's no exact match in the semantic results.
-    const hasExactMatch = results.some(m => (m.title || "").toLowerCase().includes(query.toLowerCase()));
+    const sanitizeForExact = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, "");
+    const hasExactMatch = results.some(m => sanitizeForExact(m.title || "").includes(sanitizeForExact(query)));
     if (results.length < 10 || !hasExactMatch) {
+      console.log(`[Search API] Local results (${results.length}) insufficient or lacking exact match. Triggering TMDB live fallback...`);
       try {
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         const tmdbData: any = await fetchTMDBWithRetry(`https://api.themoviedb.org/3/search/multi?api_key=${TMDB_API_KEY}&query=${encodeURIComponent(query)}&include_adult=false`).catch(() => null);
@@ -236,13 +265,13 @@ export async function GET(request: NextRequest) {
         // Ultra-Smart AI Typo Recovery for TMDB
         if (tmdbResults.length === 0) {
            try {
-             const chatModel = genAI.getGenerativeModel({ model: "gemini-pro" });
+             const chatModel = genAI.getGenerativeModel({ model: "gemini-3.6-flash" });
              const prompt = `A user searched for a movie using the query: "${query}". They might have made a typo. If it's a very clear typo of a well-known movie, reply with ONLY the exact movie title. If it is NOT a clear typo, or you are unsure, or it's just a random word, reply with "UNKNOWN".`;
              const result = await chatModel.generateContent(prompt);
              const correctedQuery = result.response.text().trim().replace(/['"]/g, '');
              
              if (correctedQuery && correctedQuery !== "UNKNOWN" && correctedQuery.toLowerCase() !== query.toLowerCase()) {
-                 console.log(`AI corrected typo from "${query}" to "${correctedQuery}"`);
+                 console.log(`[AI Typo Recovery] Corrected query from "${query}" to "${correctedQuery}"`);
                  // eslint-disable-next-line @typescript-eslint/no-explicit-any
                  const retryData: any = await fetchTMDBWithRetry(`https://api.themoviedb.org/3/search/multi?api_key=${TMDB_API_KEY}&query=${encodeURIComponent(correctedQuery)}&include_adult=false`).catch(() => null);
                  if (retryData) {
@@ -280,6 +309,7 @@ export async function GET(request: NextRequest) {
       }
     }
 
+    console.log(`[Search API] Pipeline complete. Found a total of ${results.length} movies (Local + TMDB). Prefetching details...`);
     // Boost exact matches to the top
     const q = query.toLowerCase();
     results.sort((a, b) => {
@@ -308,15 +338,23 @@ export async function POST(request: NextRequest) {
       return Response.json({ results: [] });
     }
 
+    console.log(`\n=================================================`);
+    console.log(`[Quiz Recommendation API] Request received!`);
+    console.log(`[Quiz Prompt] "${prompt}"`);
+    console.log(`=================================================`);
+
     interface DBRecord { id: number; title: string; overview: string; poster_path: string | null; vote_average: number; genres?: string[]; release_year?: number | null; similarity?: number; source?: "database" | "tmdb"; [key: string]: unknown; }
     let filteredMovies: DBRecord[] = [];
     
     const isTV = body.mediaPreference === "tv";
+    const isBoth = body.mediaPreference === "both";
 
     if (isTV) {
+      // TV-only: skip local vector search (DB only has movies), go straight to TMDB backfill
       filteredMovies = [];
     } else {
       try {
+        console.log(`[Quiz API] Generating AI vector for quiz prompt...`);
         // 1. Use Gemini to generate a vector for the prompt
         const model = genAI.getGenerativeModel({ model: "gemini-embedding-001" });
         const embedResult = await model.embedContent(prompt);
@@ -330,14 +368,15 @@ export async function POST(request: NextRequest) {
       });
 
       if (error) throw error;
+      console.log(`[Quiz API] Supabase vector match returned ${matchedMovies?.length || 0} initial results.`);
       filteredMovies = matchedMovies || [];
     } catch (aiError) {
-      console.warn("AI Vector search failed. Executing smart SQL fallback...", aiError);
+      console.warn("[Quiz API] AI Vector search failed. Executing smart SQL fallback...", aiError);
       
       // If user selected a specific Category, local SQL fallback cannot accurately filter it.
       // We must skip SQL fallback so TMDB backfill perfectly handles the category.
       if (body.category && body.category !== "none") {
-        console.warn("Category requested. Skipping local SQL fallback to guarantee TMDB category backfill.");
+        console.warn("[Quiz API] Category requested. Skipping local SQL fallback to guarantee TMDB category backfill.");
         filteredMovies = [];
       } else {
         // Fallback Strategy: Map mood/occasion to implicit genres
@@ -452,7 +491,9 @@ export async function POST(request: NextRequest) {
           "racing": ["racing", "car", "race", "driver"],
           "girl-power": ["female", "woman", "feminist", "girl", "heroine"],
           "vegas": ["vegas", "casino", "gambling"],
-          "sad-ending": ["tragedy", "tragic", "heartbreak", "sad"]
+          "sad-ending": ["tragedy", "tragic", "heartbreak", "sad"],
+          "coming-of-age": ["coming of age", "coming-of-age", "teenager", "adolescent", "high school", "growing up", "teen"],
+          "queer": ["lgbt", "lgbtq", "gay", "lesbian", "queer", "bisexual", "transgender", "homosexual", "same-sex"]
         };
         
         const kws = catMatches[body.category] || [];
@@ -465,9 +506,14 @@ export async function POST(request: NextRequest) {
       }
     }
     
+    // Rating Filter: enforce user-selected age ratings
+    // We must run this AFTER TMDB prefetch enriches each movie with its rating,
+    // but we can pre-filter DB results that have no rating data to avoid losing them.
+    // Instead, we'll apply rating filtering after formatAndPrefetchMovie at the end.
+    
     // Generalized TMDB Backfill if local DB falls short
     if (filteredMovies.length < 15) {
-      console.log(`Only found ${filteredMovies.length} movies locally. Backfilling from TMDB...`);
+      console.log(`[Quiz API] Only found ${filteredMovies.length} local movies after strict filters. Backfilling from TMDB to ensure variety...`);
       try {
         const params = new URLSearchParams({
           api_key: TMDB_API_KEY,
@@ -502,32 +548,50 @@ export async function POST(request: NextRequest) {
           }
         }
         
-        // Also strictly enforce requested genres in the TMDB fallback if they exist
-        if (body.genres && body.genres.length > 0 && body.category !== "anime" && body.category !== "documentary") {
-          const REVERSE_GENRE_MAP: Record<string, string> = {
-            "action": "28", "adventure": "12", "animation": "16", "comedy": "35", "crime": "80",
-            "documentary": "99", "drama": "18", "family": "10751", "fantasy": "14", "history": "36",
-            "horror": "27", "music": "10402", "mystery": "9648", "romance": "10749", "science fiction": "878",
-            "thriller": "53", "war": "10752", "western": "37",
-            "romantic comedy": "35,10749", "biography": "36|99"
-          };
-          const TV_REVERSE_GENRE_MAP: Record<string, string> = {
-            "action": "10759", "adventure": "10759", "animation": "16", "comedy": "35", "crime": "80",
-            "documentary": "99", "drama": "18", "family": "10751", "fantasy": "10765", "history": "99",
-            "mystery": "9648", "romance": "18", "romantic comedy": "35", "science fiction": "10765",
-            "thriller": "9648|80", "horror": "9648", "war": "10768", "western": "37", "biography": "99"
-          };
-          
-          const mapToUse = isTV ? TV_REVERSE_GENRE_MAP : REVERSE_GENRE_MAP;
-          const tmdbGenreIds = body.genres.map((g: string) => mapToUse[g.toLowerCase()]).filter(Boolean);
-          if (tmdbGenreIds.length > 0) {
-            params.set("with_genres", tmdbGenreIds.join(","));
-          }
-        }
+        // Genre maps for TMDB discover API (movie IDs differ from TV IDs)
+        const REVERSE_GENRE_MAP: Record<string, string> = {
+          "action": "28", "adventure": "12", "animation": "16", "comedy": "35", "crime": "80",
+          "documentary": "99", "drama": "18", "family": "10751", "fantasy": "14", "history": "36",
+          "horror": "27", "music": "10402", "mystery": "9648", "romance": "10749", "science fiction": "878",
+          "thriller": "53", "war": "10752", "western": "37",
+          "romantic comedy": "35,10749", "biography": "36|99"
+        };
+        const TV_REVERSE_GENRE_MAP: Record<string, string> = {
+          "action": "10759", "adventure": "10759", "animation": "16", "comedy": "35", "crime": "80",
+          "documentary": "99", "drama": "18", "family": "10751", "fantasy": "10765", "history": "99",
+          "mystery": "9648", "romance": "18", "romantic comedy": "35", "science fiction": "10765",
+          "thriller": "9648|80", "horror": "9648", "war": "10768", "western": "37", "biography": "99"
+        };
 
-        const tmdbUrl = `https://api.themoviedb.org/3/discover/${isTV ? 'tv' : 'movie'}?${params.toString()}`;
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const tmdbData: any = await fetchTMDBWithRetry(tmdbUrl);
+        // Determine which TMDB discover endpoints to call
+        const discoverTypes: ("movie" | "tv")[] = isTV ? ["tv"] : isBoth ? ["movie", "tv"] : ["movie"];
+        
+        for (const discoverType of discoverTypes) {
+          // Clone params and adjust date filters and genre IDs for TV vs movie
+          const typeParams = new URLSearchParams(params.toString());
+          if (body.recency && body.recency !== "any") {
+            const cutoff = new Date().getFullYear() - parseInt(body.recency, 10);
+            if (discoverType === "tv") {
+              typeParams.delete("primary_release_date.gte");
+              typeParams.set("first_air_date.gte", `${cutoff}-01-01`);
+            } else {
+              typeParams.delete("first_air_date.gte");
+              typeParams.set("primary_release_date.gte", `${cutoff}-01-01`);
+            }
+          }
+          
+          // Map genre names to TMDB IDs per media type
+          if (body.genres && body.genres.length > 0 && body.category !== "anime" && body.category !== "documentary") {
+            const mapToUse = discoverType === "tv" ? TV_REVERSE_GENRE_MAP : REVERSE_GENRE_MAP;
+            const tmdbGenreIds = body.genres.map((g: string) => mapToUse[g.toLowerCase()]).filter(Boolean);
+            if (tmdbGenreIds.length > 0) {
+              typeParams.set("with_genres", tmdbGenreIds.join(","));
+            }
+          }
+          
+          const tmdbUrl = `https://api.themoviedb.org/3/discover/${discoverType}?${typeParams.toString()}`;
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          const tmdbData: any = await fetchTMDBWithRetry(tmdbUrl);
           for (const tm of (tmdbData.results || []).filter((tm: { poster_path: string | null }) => tm.poster_path)) {
             if (filteredMovies.length >= 15) break;
             if (!filteredMovies.find(m => m.id === tm.id)) {
@@ -538,23 +602,40 @@ export async function POST(request: NextRequest) {
                 poster_path: tm.poster_path,
                 vote_average: tm.vote_average,
                 release_year: tm.release_date ? parseInt(tm.release_date.split('-')[0]) : (tm.first_air_date ? parseInt(tm.first_air_date.split('-')[0]) : null),
-                source: "tmdb"
+                source: "tmdb",
+                mediaType: discoverType
               });
-              if (!isTV) enrichAndSaveFromTMDB(tm);
+              if (discoverType === "movie") enrichAndSaveFromTMDB(tm);
             }
           }
+        }
       } catch (err) {
         console.error("TMDB generalized backfill failed:", err);
       }
     }
 
+    console.log(`[Quiz API] Post-processing and fetching rich TMDB details for the final ${filteredMovies.length} recommendations...`);
     // Truncate to top 15 after strict filtering and potential backfill
     filteredMovies = filteredMovies.slice(0, 15);
 
     // Adapt to frontend movie interface expectations and prefetch details using the shared utility
-    const formattedResults = await Promise.all(filteredMovies.map(m => formatAndPrefetchMovie(m, isTV)));
+    // For "both" preference, detect media type per-record instead of using a single flag
+    const formattedResults = await Promise.all(filteredMovies.map(m => {
+      const movieIsTV = m.mediaType === "tv" || (isBoth ? false : isTV);
+      return formatAndPrefetchMovie(m, movieIsTV);
+    }));
+    
+    // Post-filter by user-selected age ratings (must happen after TMDB prefetch enriches rating data)
+    let finalResults = formattedResults;
+    if (body.ratingsMatter && body.ratings && body.ratings.length > 0) {
+      const allowedRatings = new Set(body.ratings.map((r: string) => r.toUpperCase()));
+      finalResults = formattedResults.filter(m => {
+        if (!m.rating) return true; // Don't exclude movies with unknown ratings
+        return allowedRatings.has(m.rating.toUpperCase());
+      });
+    }
 
-    return Response.json({ results: formattedResults });
+    return Response.json({ results: finalResults });
   } catch (error) {
     console.error("Quiz endpoint failed:", error);
     return Response.json({ results: [], error: "Recommendation failed" }, { status: 500 });
