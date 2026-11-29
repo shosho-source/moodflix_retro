@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#ffffff">
+    <title>Moodflix moved</title>
+    <link rel="stylesheet" href="styles.css">
+  </head>
+  <body>
+    <canvas aria-hidden="true"></canvas>
+    <main>
+      <section class="announcement">
+        <h1>Moodflix is now on</h1>
+        <a href="https://moodflix-share.vercel.app"><svg class="link-arrow" aria-hidden="true" viewBox="0 0 24 24"><path d="M2 8.5h11V4l9 8-9 8v-4.5H2z" /></svg>moodflix-share.vercel.app</a>
+        <p class="hint">Move your cursor or finger to stir the ink.</p>
+      </section>
+    </main>
+    <script src="https://cdn.jsdelivr.net/npm/webgl-fluid-custom@0.1.1"></script>
+    <script>
+      (() => {
+        const canvas = document.querySelector("canvas");
+        if (typeof window.WebGLFluidCustom !== "function") {
+          console.error("Moodflix ink could not load the WebGL fluid engine.");
+          return;
+        }
+
+        const mobile = window.innerWidth < 768 || navigator.maxTouchPoints > 1;
+        const hardware = navigator;
+        const lowPower =
+          (hardware.hardwareConcurrency && hardware.hardwareConcurrency <= 4) ||
+          (hardware.deviceMemory && hardware.deviceMemory <= 4);
+        window.WebGLFluidCustom(canvas, {
+          IMMEDIATE: true,
+          TRIGGER: "hover",
+          SIM_RESOLUTION: mobile ? (lowPower ? 48 : 64) : (lowPower ? 96 : 128),
+          DYE_RESOLUTION: mobile ? (lowPower ? 384 : 512) : (lowPower ? 768 : 1024),
+          CAPTURE_RESOLUTION: 512,
+          DENSITY_DISSIPATION: 3,
+          VELOCITY_DISSIPATION: 0.9,
+          PRESSURE: 0.8,
+          PRESSURE_ITERATIONS: lowPower ? 8 : 10,
+          CURL: 35,
+          SPLAT_RADIUS: mobile ? 0.15 : 0.1,
+          SPLAT_FORCE: mobile ? 1500 : 1200,
+          SHADING: false,
+          COLORFUL: true,
+          PAUSED: false,
+          BACK_COLOR: { r: 0, g: 0, b: 0 },
+          TRANSPARENT: false,
+          BLOOM: false,
+          SUNRAYS: false,
+          GUI: false
+        });
+
+        let hasEntered = false;
+        let cachedBounds = canvas.getBoundingClientRect();
+        let rectFrame = 0;
+        const refreshBounds = () => {
+          cachedBounds = canvas.getBoundingClientRect();
+          rectFrame = 0;
+        };
+        const dispatchFluidMouse = (type, x, y) => {
+          if (!hasEntered) {
+            hasEntered = true;
+            const enter = new MouseEvent("mouseenter", {
+              clientX: x,
+              clientY: y,
+              bubbles: false
+            });
+            Object.defineProperty(enter, "offsetX", { value: x - cachedBounds.left });
+            Object.defineProperty(enter, "offsetY", { value: y - cachedBounds.top });
+            canvas.dispatchEvent(enter);
+          }
+
+          const mouse = new MouseEvent(type, { clientX: x, clientY: y, bubbles: false });
+          Object.defineProperty(mouse, "offsetX", { value: x - cachedBounds.left });
+          Object.defineProperty(mouse, "offsetY", { value: y - cachedBounds.top });
+          canvas.dispatchEvent(mouse);
+        };
+
+        const pending = [];
+        let movesScheduled = false;
+        const flushFluidEvents = () => {
+          movesScheduled = false;
+          for (const item of pending) {
+            dispatchFluidMouse(item.type, item.x, item.y);
+          }
+          pending.length = 0;
+        };
+        const queueFluidEvent = (type, x, y) => {
+          if (type === "mousemove") {
+            const previousMove = pending.find((item) => item.type === "mousemove");
+            if (previousMove) {
+              previousMove.x = x;
+              previousMove.y = y;
+            } else {
+              pending.push({ type, x, y });
+            }
+          } else {
+            pending.push({ type, x, y });
+          }
+          if (!movesScheduled) {
+            movesScheduled = true;
+            requestAnimationFrame(flushFluidEvents);
+          }
+        };
+        const forwardPointer = (event) => {
+          if (event.target === canvas) return;
+          if (!rectFrame) rectFrame = requestAnimationFrame(refreshBounds);
+          const type = event.type === "pointerdown"
+            ? "mousedown"
+            : event.type === "pointerup" || event.type === "pointercancel"
+              ? "mouseup"
+              : "mousemove";
+          queueFluidEvent(type, event.clientX, event.clientY);
+        };
+
+        window.addEventListener("pointermove", forwardPointer, { passive: true });
+        window.addEventListener("pointerdown", forwardPointer, { passive: true });
+        window.addEventListener("pointerup", forwardPointer, { passive: true });
+        window.addEventListener("pointercancel", forwardPointer, { passive: true });
+
+        window.setTimeout(() => {
+          const x = window.innerWidth * 0.5;
+          const y = window.innerHeight * 0.35;
+          dispatchFluidMouse("mouseenter", x, y);
+          dispatchFluidMouse("mousemove", x + 25, y + 25);
+          dispatchFluidMouse("mousemove", x + 60, y + 45);
+        }, 600);
+      })();
+    </script>
+  </body>
+</html>

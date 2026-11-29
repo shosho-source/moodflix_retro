@@ -1,0 +1,177 @@
+:root {
+  color-scheme: light;
+  font-family: "Helvetica Neue", Helvetica, Arial, sans-serif;
+  color: #111;
+  background: #fff;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  min-width: 320px;
+  min-height: 100vh;
+  min-height: 100dvh;
+  margin: 0;
+  overflow: hidden;
+  touch-action: none;
+  background-color: #fff;
+  background-image:
+    linear-gradient(rgba(20, 20, 20, 0.055) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(20, 20, 20, 0.055) 1px, transparent 1px);
+  background-size: 32px 32px;
+}
+
+canvas {
+  position: fixed;
+  z-index: 1;
+  inset: 0;
+  display: block;
+  width: 100vw;
+  height: 100vh;
+  height: 100dvh;
+  pointer-events: auto;
+  touch-action: none;
+  contain: strict;
+  transform: translate3d(0, 0, 0);
+  backface-visibility: hidden;
+  filter: grayscale(100%) brightness(5000%) blur(10px) invert(100%) brightness(95%) contrast(10000%);
+  mix-blend-mode: multiply;
+}
+
+main {
+  position: fixed;
+  z-index: 2;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: clamp(1.5rem, 5vh, 3rem) clamp(1.25rem, 7vw, 4.5rem);
+  color: #fff;
+  mix-blend-mode: difference;
+  pointer-events: none;
+}
+
+.announcement {
+  display: grid;
+  gap: 0.2rem;
+  width: fit-content;
+  max-width: min(100%, 760px);
+  text-align: left;
+}
+
+h1 {
+  margin: 0;
+  font-size: clamp(1.75rem, 4.6vw, 3.75rem);
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: -0.055em;
+}
+
+a {
+  position: relative;
+  display: inline-block;
+  width: fit-content;
+  max-width: 100%;
+  color: inherit;
+  font-size: clamp(1.45rem, 3.6vw, 2.8rem);
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: -0.05em;
+  overflow-wrap: anywhere;
+  text-decoration: none;
+  pointer-events: auto;
+}
+
+.link-arrow {
+  position: absolute;
+  top: calc(0.6em - 2px);
+  right: calc(100% + 0.2em);
+  width: 0.78em;
+  height: 0.78em;
+  transform: translateY(-50%);
+  overflow: visible;
+}
+
+.link-arrow path {
+  fill: #fff;
+  stroke: #fff;
+  stroke-width: 1.5;
+  stroke-linejoin: round;
+  paint-order: stroke fill;
+  animation: arrow-blink 1000ms steps(1, end) infinite;
+}
+
+@keyframes arrow-blink {
+  0%, 49% {
+    fill: #fff;
+    stroke: #fff;
+  }
+
+  50%, 100% {
+    fill: #000;
+    stroke: #fff;
+  }
+}
+
+a:focus-visible {
+  border-radius: 2px;
+  outline: 2px solid #111;
+  outline-offset: 5px;
+}
+
+.hint {
+  margin: 0.15rem 0 0;
+  color: inherit;
+  font: 500 0.75rem/1.5 "Helvetica Neue", Helvetica, Arial, sans-serif;
+  letter-spacing: 0.01em;
+  text-align: center;
+}
+
+@media (max-width: 600px) {
+  main {
+    align-content: center;
+    justify-items: start;
+    padding: 1.5rem 1.25rem;
+  }
+
+  .announcement {
+    justify-items: start;
+    gap: 0.6rem;
+    width: 100%;
+    text-align: left;
+  }
+
+  h1 {
+    font-size: 0.72rem;
+    font-weight: 700;
+    line-height: 1.2;
+    letter-spacing: 0.16em;
+    text-transform: uppercase;
+  }
+
+  a {
+    display: block;
+    width: 100%;
+    padding-left: 0.95em;
+    font-size: clamp(1.85rem, 8.8vw, 2.75rem);
+    font-weight: 800;
+    line-height: 0.94;
+    letter-spacing: -0.06em;
+    overflow-wrap: break-word;
+  }
+
+  .link-arrow {
+    position: absolute;
+    top: calc(0.52em - 2px);
+    left: 0;
+    right: auto;
+    width: 0.8em;
+    height: 0.8em;
+    transform: translateY(-50%);
+  }
+
+  .hint {
+    display: none;
+  }
+}
